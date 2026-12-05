@@ -1,0 +1,24 @@
+{
+  "name": "kfs-office-hours",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/server.mjs",
+    "db:migrate": "node --env-file-if-exists=.env src/db/migrate.mjs",
+    "db:bootstrap-admin": "node --env-file-if-exists=.env src/auth/bootstrap.mjs",
+    "measure": "node --env-file-if-exists=.env scripts/measure.mjs",
+    "test": "node --env-file-if-exists=.env --test --test-concurrency=1",
+    "test:db": "node --env-file-if-exists=.env --test --test-concurrency=1 test/database.integration.test.mjs test/auth.integration.test.mjs",
+    "test:browser": "node --env-file-if-exists=.env --test test/workspace.browser.test.mjs"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.65.2"
+  }
+}
