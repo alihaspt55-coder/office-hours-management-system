@@ -229,9 +229,9 @@ test('bilingual role dashboards through Chromium and PostgreSQL', {
         await route.continue();
       }
     });
-    await student.getByRole('button', { name: 'Request appointment', exact: true }).first().click();
-    await student.getByRole('dialog').getByRole('button', { name: 'Request appointment', exact: true }).click();
-    await student.getByText('Appointment requested.', { exact: true }).waitFor();
+    await student.getByRole('button', { name: 'Book appointment', exact: true }).first().click();
+    await student.getByRole('dialog').getByRole('button', { name: 'Book appointment', exact: true }).click();
+    await student.getByText('Appointment booked. Awaiting faculty approval.', { exact: true }).waitFor();
     assert.equal(firstStatus, 201);
     assert.equal(keys.length, 2);
     assert.ok(keys[0]);
@@ -361,6 +361,43 @@ test('bilingual role dashboards through Chromium and PostgreSQL', {
     assert.equal((await applicant.request.get(origin + '/api/admin/doctors')).status(), 403);
     assert.equal((await find(application.nameEn))[0].office_en, application.officeEn);
     assert.equal((await find(application.nameAr))[0].office_ar, application.officeAr);
+    const [faculty] = await find(application.nameEn);
+    const { rows: [target] } = await pool.query(`
+      SELECT day::text AS date, extract(isodow FROM day)::int AS weekday
+      FROM (SELECT (now() AT TIME ZONE 'Africa/Cairo')::date + 2 AS day) dates
+    `);
+    await applicant.getByRole('navigation').getByRole('link', { name: 'Office hours', exact: true }).click();
+    await applicant.locator('summary').filter({ hasText: 'Add office hours' }).click();
+    await applicant.locator('select[name="weekday"]').selectOption(String(target.weekday));
+    await fill(applicant, { startMinute: '09:00', endMinute: '09:30', durationMinutes: '30', capacity: '1' });
+    await applicant.getByRole('button', { name: 'Add office hours', exact: true }).click();
+    await applicant.getByText('Office hours saved.', { exact: true }).waitFor();
+
+    const availabilityPath = `/api/student/directory/${faculty.id}/availability`;
+    const [availability] = await Promise.all([
+      student.waitForResponse(response => response.url() === origin + availabilityPath),
+      student.goto(origin + `/#availability-${faculty.id}`),
+    ]);
+    const { selected, today, slots: [slot] } = await availability.json();
+    assert.equal(selected, target.date);
+    const emptyDay = await student.request.get(`${origin}${availabilityPath}?date=${today}`);
+    assert.deepEqual((await emptyDay.json()).slots, []);
+
+    await student.evaluate(() => Object.defineProperty(crypto, 'randomUUID', { value: undefined }));
+    const book = student.getByRole('button', { name: 'Book appointment', exact: true });
+    await book.click();
+    await student.getByRole('dialog').getByRole('button', { name: 'Book appointment', exact: true }).click();
+    await student.getByText('Appointment booked. Awaiting faculty approval.', { exact: true }).waitFor();
+    await book.waitFor({ state: 'hidden' });
+    const { rows: bookings } = await pool.query('SELECT status FROM appointments WHERE slot_id = $1', [slot.id]);
+    assert.deepEqual(bookings, [{ status: 'pending' }]);
+    const duplicate = await student.request.post(origin + '/api/student/appointments', {
+      headers, data: { slotId: slot.id },
+    });
+    assert.equal(duplicate.status(), 409);
+    assert.equal((await duplicate.json()).error, 'duplicate_booking');
+    await applicant.getByRole('navigation').getByRole('link', { name: 'Appointments' }).click();
+    await applicant.getByText('Pending approval', { exact: true }).waitFor();
     await admin.locator('nav a[href="#doctors"] .notification-count').waitFor({ state: 'hidden' });
     await noPageOverflow(applicant);
   });

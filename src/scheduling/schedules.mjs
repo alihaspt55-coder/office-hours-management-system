@@ -107,6 +107,33 @@ function availabilityResponse(settings, { doctor, slots, rules }) {
   return { ...settings, doctor, slots, rules };
 }
 
+async function readOrGenerateDay(pool, accounts, digest, account, doctorId, settings) {
+  const day = await readDay(pool, account, doctorId, settings);
+  if (day.ready) return day;
+  const universityId = account.university_id;
+  return inTransaction(pool, async client => {
+    await accounts.inTransactionSession(client, digest, account.role);
+    const doctor = await lockDoctor(client, universityId, doctorId);
+    const keys = [universityId, doctorId, settings.selected, settings.time_zone];
+    const marker = await client.query(`
+      SELECT 1 FROM materialized_schedule_days
+      WHERE ${doctorSlots} AND local_date = $3 AND time_zone = $4
+    `, keys);
+    if (!marker.rowCount) {
+      await generateSlots(client, universityId, doctorId, settings.selected, settings.time_zone, doctor);
+      await client.query(`
+        INSERT INTO materialized_schedule_days (university_id, doctor_id, local_date, time_zone)
+        VALUES ($1, $2, $3, $4) ON CONFLICT (university_id, doctor_id, local_date)
+        DO UPDATE SET time_zone = EXCLUDED.time_zone
+      `, keys);
+      await client.query(`
+        DELETE FROM materialized_schedule_days WHERE ${doctorSlots} AND local_date < $3
+      `, [universityId, doctorId, settings.today]);
+    }
+    return readDay(client, account, doctorId, settings);
+  });
+}
+
 export function createSchedules(pool, accounts) {
   return {
     async getSchedule(digest) {
@@ -155,30 +182,20 @@ export function createSchedules(pool, accounts) {
       const universityId = account.university_id;
       const doctorId = role === 'faculty' ? account.id : id;
       const settings = await calendar(pool, universityId, date);
-      const day = await readDay(pool, account, doctorId, settings);
-      if (day.ready) return availabilityResponse(settings, day);
-
-      return inTransaction(pool, async client => {
-        await accounts.inTransactionSession(client, digest, role);
-        const doctor = await lockDoctor(client, universityId, doctorId);
-        const keys = [universityId, doctorId, settings.selected, settings.time_zone];
-        const marker = await client.query(`
-          SELECT 1 FROM materialized_schedule_days
-          WHERE ${doctorSlots} AND local_date = $3 AND time_zone = $4
-        `, keys);
-        if (!marker.rowCount) {
-          await generateSlots(client, universityId, doctorId, settings.selected, settings.time_zone, doctor);
-          await client.query(`
-            INSERT INTO materialized_schedule_days (university_id, doctor_id, local_date, time_zone)
-            VALUES ($1, $2, $3, $4) ON CONFLICT (university_id, doctor_id, local_date)
-            DO UPDATE SET time_zone = EXCLUDED.time_zone
-          `, keys);
-          await client.query(`
-            DELETE FROM materialized_schedule_days WHERE ${doctorSlots} AND local_date < $3
-          `, [universityId, doctorId, settings.today]);
+      const day = await readOrGenerateDay(pool, accounts, digest, account, doctorId, settings);
+      if (role === 'student' && !date && !day.slots.length && day.rules.length) {
+        const weekdays = new Set(day.rules.map(rule => rule.weekday));
+        const next = new Date(`${settings.today}T00:00:00Z`);
+        for (next.setUTCDate(next.getUTCDate() + 1); ; next.setUTCDate(next.getUTCDate() + 1)) {
+          const selected = next.toISOString().slice(0, 10);
+          if (selected > settings.last_date) break;
+          if (!weekdays.has(next.getUTCDay() || 7)) continue;
+          const candidate = { ...settings, selected };
+          const nextDay = await readOrGenerateDay(pool, accounts, digest, account, doctorId, candidate);
+          if (nextDay.slots.length) return availabilityResponse(candidate, nextDay);
         }
-        return availabilityResponse(settings, await readDay(client, account, doctorId, settings));
-      });
+      }
+      return availabilityResponse(settings, day);
     },
 
     async setSlot(digest, id, bookable) {

@@ -5,6 +5,14 @@ const button = (key, kind = '') => copy('button', key, { type: 'button', class: 
 const pad = value => String(value).padStart(2, '0');
 const clock = minutes => `${pad(Math.floor(minutes / 60) % 24)}:${pad(minutes % 60)}`;
 const minutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+function newBookingKey() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
 const weeklyTime = minute => instant(`2000-01-01T${clock(minute)}:00Z`, 'UTC', 'time');
 const timeRange = (item, zone) => node('span', { class: 'time-range' },
   instant(item.starts_at, zone, 'datetime'), ' – ', instant(item.ends_at, zone, 'time'));
@@ -128,13 +136,21 @@ export function createSchedulingViews({ load, localize, sessionEnded, confirmAct
         action.addEventListener('click', () => run(action, feedback,
           () => api(`/api/doctor/appointments/${appointment.id}/reschedule`, { slotId: slot.id }),
           'appointmentUpdated', onMoved, ['moveHere', 'movePrompt', 'primary']));
-      } else {
+      } else if (slot.open && slot.remaining > 0) {
         action = button('requestBooking', 'compact primary');
         action.addEventListener('click', () => run(action, feedback,
           async () => {
-            const requestKey = bookingKeys.get(slot.id) ?? crypto.randomUUID();
+            const requestKey = bookingKeys.get(slot.id) ?? newBookingKey();
             bookingKeys.set(slot.id, requestKey);
-            await api('/api/student/appointments', { slotId: slot.id }, { requestKey });
+            try {
+              await api('/api/student/appointments', { slotId: slot.id }, { requestKey });
+            } catch (error) {
+              if (['duplicate_booking', 'slot_full', 'slot_unavailable', 'slot_not_found'].includes(error.code)) {
+                bookingKeys.delete(slot.id);
+                refresh();
+              }
+              throw error;
+            }
             bookingKeys.delete(slot.id);
           }, 'bookingSent', refresh,
           ['requestBooking', 'bookingPrompt', 'primary']));

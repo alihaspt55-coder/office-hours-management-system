@@ -289,7 +289,7 @@ test('PostgreSQL authentication through HTTP', {
     assert.deepEqual(activity.rows.map(row => row.kind), ['requested', 'approved', 'rescheduled', 'cancelled']);
 
     // Seed an already-ended appointment to exercise completion without waiting for a real slot to pass.
-    const completedId = await inTransaction(pool, async client => {
+    const { completedId, pastSlotId } = await inTransaction(pool, async client => {
       const { rows: [pastSlot] } = await client.query(`
         INSERT INTO slots (university_id, doctor_id, office_hours_id, starts_at, ends_at, capacity, office_ar, office_en)
         SELECT university_id, doctor_id, office_hours_id,
@@ -307,10 +307,12 @@ test('PostgreSQL authentication through HTTP', {
         pastSlot.starts_at, pastSlot.ends_at, pastSlot.capacity]);
       await client.query('ALTER TABLE appointments ENABLE TRIGGER appointments_validate');
       await client.query('ALTER TABLE appointments ENABLE TRIGGER appointments_validate_window');
-      return historical.id;
+      return { completedId: historical.id, pastSlotId: pastSlot.id };
     });
     const completed = await request(`/api/doctor/appointments/${completedId}/complete`, { cookie: doctorCookie, body: {} });
     assert.equal(completed.data.appointment.status, 'completed');
+    const expired = await book(pastSlotId);
+    assert.equal(expired.data.error, 'slot_unavailable');
 
     const { rows: participants } = await pool.query(`
       WITH added AS (
